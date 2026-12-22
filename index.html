@@ -1,0 +1,368 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>CodeAlpha Task 1: Data Redundancy Removal System</title>
+<meta name="claude:search" content="Interactive project page for a data redundancy removal system. Submit records and see them classified as unique, redundant or false positive, then browse the Python source code. Similar to a deduplication or data cleaning tool.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="light dark">
+<style>:root{--bg:#fff;--fg:#1c1b1a;--mut:#666;--card:#f5f4f1;--bd:#dcd9d2;--ac:#2f5fd0;--ok:#1b7f3b;--no:#b3261e;--wn:#9a6700}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#1b1a19;--fg:#ecebe8;--mut:#a09d96;--card:#262523;--bd:#3a3835;--ac:#8fb0ff;--ok:#5dd382;--no:#ff8a80;--wn:#e6b54a}}
+:root[data-theme="dark"]{--bg:#1b1a19;--fg:#ecebe8;--mut:#a09d96;--card:#262523;--bd:#3a3835;--ac:#8fb0ff;--ok:#5dd382;--no:#ff8a80;--wn:#e6b54a}
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0 auto;max-width:860px;padding:18px;background:var(--bg);color:var(--fg);font:16px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+h1{font-size:1.6rem;margin:.2em 0}h2{font-size:1.2rem;margin:1.6em 0 .5em}.mut{color:var(--mut)}
+.tag{display:inline-block;background:var(--card);border:1px solid var(--bd);border-radius:99px;padding:2px 10px;font-size:.8rem;margin:2px 4px 2px 0}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px;margin:12px 0}
+input,select,textarea{width:100%;padding:10px;margin:4px 0 8px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit}
+button{padding:9px 14px;margin:3px 4px 3px 0;border:0;border-radius:8px;background:var(--ac);color:#fff;font:inherit;cursor:pointer}
+button.alt{background:transparent;color:var(--ac);border:1px solid var(--ac)}
+.ok{color:var(--ok)}.no{color:var(--no)}.wn{color:var(--wn)}
+.sc{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.9rem}td,th{border-bottom:1px solid var(--bd);padding:6px 8px;text-align:left;white-space:nowrap}
+pre{margin:0;padding:12px;overflow-x:auto;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;background:var(--bg);border-radius:8px}
+details{border:1px solid var(--bd);border-radius:10px;margin:8px 0;background:var(--card)}summary{padding:10px 12px;cursor:pointer;font-weight:600}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}@media(max-width:640px){.grid{grid-template-columns:1fr}}
+code.i{background:var(--card);padding:1px 5px;border-radius:4px}</style></head><body>
+<span class="tag">CodeAlpha</span><span class="tag">Cloud Computing</span><span class="tag">Task 1</span>
+<h1>Data Redundancy Removal System</h1>
+<p class="mut">A cloud-ready service that checks every new record against existing data, classifies it as <b class="ok">unique</b>, <b class="wn">redundant</b> or <b class="no">false positive</b>, and appends only verified unique entries to the database.</p>
+<div class="card"><b>How it works</b><ol><li>Normalize (case, spaces, phone format, Gmail aliases)</li><li>Validate: catch placeholder names, bad emails, disposable domains, fake phones</li><li>Detect duplicates: exact fingerprint, same email, same phone, near-duplicate name</li><li>Insert only unique records; log every rejection with a reason</li><li>Database UNIQUE constraints act as the final safety net</li></ol></div>
+<h2>Live demo</h2><p class="mut">Runs in your browser with the same rules as <code class="i">dedup.py</code>. Add a record, then try a duplicate.</p>
+<div class="card"><input id="n" placeholder="Name (e.g. Asha Rao)"><input id="e" placeholder="Email (e.g. asha@corp.in)"><input id="p" placeholder="Phone (optional, e.g. 98765 43210)">
+<button onclick="add()">Submit record</button><button class="alt" onclick="sample()">Load sample batch</button><button class="alt" onclick="reset()">Reset</button>
+<p id="res"></p></div>
+<div class="card"><b>Stats:</b> <span id="st"></span></div>
+<div class="sc"><table><thead><tr><th>#</th><th>Input</th><th>Result</th><th>Reason</th></tr></thead><tbody id="rows"></tbody></table></div>
+<h2>Source code</h2><p class="mut">Tap a file name to open it. Repository name for GitHub: <code class="i">CodeAlpha_DataRedundancyRemovalSystem</code></p>
+<details><summary>dedup.py</summary><pre><code>&quot;&quot;&quot;Core engine: validate, classify and store records without redundancy.&quot;&quot;&quot;
+import hashlib
+import json
+import re
+import sqlite3
+from datetime import datetime, timezone
+from difflib import SequenceMatcher
+
+EMAIL_RE = re.compile(r&quot;^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$&quot;)
+JUNK_NAMES = {&quot;test&quot;, &quot;asdf&quot;, &quot;qwerty&quot;, &quot;xxx&quot;, &quot;unknown&quot;, &quot;na&quot;, &quot;n/a&quot;, &quot;none&quot;, &quot;null&quot;, &quot;abc&quot;}
+JUNK_DOMAINS = {&quot;example.com&quot;, &quot;test.com&quot;, &quot;mailinator.com&quot;, &quot;tempmail.com&quot;, &quot;fake.com&quot;}
+FUZZY_THRESHOLD = 0.90
+
+SCHEMA = &quot;&quot;&quot;
+CREATE TABLE IF NOT EXISTS records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL, email TEXT NOT NULL, phone TEXT,
+    name_norm TEXT NOT NULL,
+    email_norm TEXT NOT NULL UNIQUE,
+    phone_norm TEXT UNIQUE,
+    fingerprint TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rejected (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    payload TEXT NOT NULL, status TEXT NOT NULL,
+    reason TEXT NOT NULL, matched_id INTEGER, created_at TEXT NOT NULL
+);
+&quot;&quot;&quot;
+
+
+def normalize(rec: dict) -&gt; dict:
+    name = re.sub(r&quot;\s+&quot;, &quot; &quot;, str(rec.get(&quot;name&quot;, &quot;&quot;)).strip().lower())
+    email = str(rec.get(&quot;email&quot;, &quot;&quot;)).strip().lower()
+    phone = re.sub(r&quot;\D&quot;, &quot;&quot;, str(rec.get(&quot;phone&quot;, &quot;&quot;) or &quot;&quot;))
+    if len(phone) &gt; 10:
+        phone = phone[-10:]  # drop country code
+    if EMAIL_RE.match(email) and email.endswith((&quot;@gmail.com&quot;, &quot;@googlemail.com&quot;)):
+        local, _ = email.split(&quot;@&quot;)
+        email = local.split(&quot;+&quot;)[0].replace(&quot;.&quot;, &quot;&quot;) + &quot;@gmail.com&quot;
+    return {&quot;name&quot;: name, &quot;email&quot;: email, &quot;phone&quot;: phone}
+
+
+def validate(n: dict) -&gt; list:
+    &quot;&quot;&quot;Return a list of reasons why the record is a false positive (empty = valid).&quot;&quot;&quot;
+    problems = []
+    if len(n[&quot;name&quot;]) &lt; 2 or n[&quot;name&quot;] in JUNK_NAMES or not re.search(r&quot;[a-z]&quot;, n[&quot;name&quot;]):
+        problems.append(&quot;invalid or placeholder name&quot;)
+    if not EMAIL_RE.match(n[&quot;email&quot;]):
+        problems.append(&quot;malformed email&quot;)
+    elif n[&quot;email&quot;].split(&quot;@&quot;)[1] in JUNK_DOMAINS:
+        problems.append(&quot;disposable/test email domain&quot;)
+    if n[&quot;phone&quot;] and len(n[&quot;phone&quot;]) != 10:
+        problems.append(&quot;phone must have 10 digits&quot;)
+    if n[&quot;phone&quot;] and len(set(n[&quot;phone&quot;])) == 1:
+        problems.append(&quot;phone is a repeated-digit placeholder&quot;)
+    return problems
+
+
+def fingerprint(n: dict) -&gt; str:
+    return hashlib.sha256(f&quot;{n[&#x27;name&#x27;]}|{n[&#x27;email&#x27;]}|{n[&#x27;phone&#x27;]}&quot;.encode()).hexdigest()
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec=&quot;seconds&quot;)
+
+
+class RedundancyFilter:
+    def __init__(self, db_path=&quot;records.db&quot;):
+        self.db_path = db_path
+        with self._conn() as c:
+            c.executescript(SCHEMA)
+
+    def _conn(self):
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _reject(self, c, rec, status, reason, matched_id=None):
+        c.execute(&quot;INSERT INTO rejected(payload,status,reason,matched_id,created_at) VALUES(?,?,?,?,?)&quot;,
+                  (json.dumps(rec, default=str), status, reason, matched_id, _now()))
+        return {&quot;status&quot;: status, &quot;reason&quot;: reason, &quot;matched_id&quot;: matched_id}
+
+    def submit(self, rec: dict) -&gt; dict:
+        &quot;&quot;&quot;Classify one record as unique / redundant / false_positive and store only unique ones.&quot;&quot;&quot;
+        n = normalize(rec)
+        with self._conn() as c:
+            problems = validate(n)
+            if problems:
+                return self._reject(c, rec, &quot;false_positive&quot;, &quot;; &quot;.join(problems))
+
+            fp = fingerprint(n)
+            row = c.execute(&quot;SELECT id FROM records WHERE fingerprint=?&quot;, (fp,)).fetchone()
+            if row:
+                return self._reject(c, rec, &quot;redundant&quot;, &quot;exact duplicate&quot;, row[&quot;id&quot;])
+            row = c.execute(&quot;SELECT id FROM records WHERE email_norm=?&quot;, (n[&quot;email&quot;],)).fetchone()
+            if row:
+                return self._reject(c, rec, &quot;redundant&quot;, &quot;email already exists&quot;, row[&quot;id&quot;])
+            if n[&quot;phone&quot;]:
+                row = c.execute(&quot;SELECT id FROM records WHERE phone_norm=?&quot;, (n[&quot;phone&quot;],)).fetchone()
+                if row:
+                    return self._reject(c, rec, &quot;redundant&quot;, &quot;phone already exists&quot;, row[&quot;id&quot;])
+
+            # near-duplicate: very similar name + similar email local part
+            local = n[&quot;email&quot;].split(&quot;@&quot;)[0]
+            for cand in c.execute(&quot;SELECT id,name_norm,email_norm FROM records WHERE substr(name_norm,1,1)=?&quot;,
+                                  (n[&quot;name&quot;][0],)):
+                name_sim = SequenceMatcher(None, n[&quot;name&quot;], cand[&quot;name_norm&quot;]).ratio()
+                mail_sim = SequenceMatcher(None, local, cand[&quot;email_norm&quot;].split(&quot;@&quot;)[0]).ratio()
+                if name_sim &gt;= FUZZY_THRESHOLD and mail_sim &gt;= 0.8:
+                    return self._reject(c, rec, &quot;redundant&quot;,
+                                        f&quot;near-duplicate (name {name_sim:.2f}, email {mail_sim:.2f})&quot;, cand[&quot;id&quot;])
+
+            try:  # UNIQUE constraints are the final safety net against race conditions
+                cur = c.execute(
+                    &quot;INSERT INTO records(name,email,phone,name_norm,email_norm,phone_norm,fingerprint,created_at)&quot;
+                    &quot; VALUES(?,?,?,?,?,?,?,?)&quot;,
+                    (rec[&quot;name&quot;].strip(), rec[&quot;email&quot;].strip(), rec.get(&quot;phone&quot;), n[&quot;name&quot;], n[&quot;email&quot;],
+                     n[&quot;phone&quot;] or None, fp, _now()))
+            except sqlite3.IntegrityError:
+                return self._reject(c, rec, &quot;redundant&quot;, &quot;blocked by database unique constraint&quot;)
+            return {&quot;status&quot;: &quot;unique&quot;, &quot;reason&quot;: &quot;verified and stored&quot;, &quot;record_id&quot;: cur.lastrowid}
+
+    def all_records(self):
+        with self._conn() as c:
+            return [dict(r) for r in c.execute(
+                &quot;SELECT id,name,email,phone,created_at FROM records ORDER BY id&quot;)]
+
+    def rejected(self):
+        with self._conn() as c:
+            return [dict(r) for r in c.execute(&quot;SELECT * FROM rejected ORDER BY id DESC&quot;)]
+
+    def stats(self):
+        with self._conn() as c:
+            s = {&quot;stored_unique&quot;: c.execute(&quot;SELECT COUNT(*) FROM records&quot;).fetchone()[0]}
+            for r in c.execute(&quot;SELECT status, COUNT(*) n FROM rejected GROUP BY status&quot;):
+                s[r[&quot;status&quot;]] = r[&quot;n&quot;]
+            s.setdefault(&quot;redundant&quot;, 0)
+            s.setdefault(&quot;false_positive&quot;, 0)
+            return s
+</code></pre></details>
+<details><summary>app.py</summary><pre><code>&quot;&quot;&quot;REST API for the Data Redundancy Removal System (Flask).&quot;&quot;&quot;
+import os
+from flask import Flask, jsonify, request
+from dedup import RedundancyFilter
+
+
+def create_app(db_path=None):
+    app = Flask(__name__)
+    engine = RedundancyFilter(db_path or os.environ.get(&quot;DB_PATH&quot;, &quot;records.db&quot;))
+
+    @app.get(&quot;/&quot;)
+    def home():
+        return jsonify(service=&quot;Data Redundancy Removal System&quot;, endpoints=[
+            &quot;POST /records&quot;, &quot;POST /records/bulk&quot;, &quot;GET /records&quot;, &quot;GET /rejected&quot;, &quot;GET /stats&quot;])
+
+    @app.post(&quot;/records&quot;)
+    def add_one():
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(error=&quot;JSON object required&quot;), 400
+        result = engine.submit(data)
+        return jsonify(result), 201 if result[&quot;status&quot;] == &quot;unique&quot; else 200
+
+    @app.post(&quot;/records/bulk&quot;)
+    def add_bulk():
+        data = request.get_json(silent=True)
+        if not isinstance(data, list) or len(data) &gt; 5000:
+            return jsonify(error=&quot;JSON list (max 5000) required&quot;), 400
+        results = [engine.submit(r) if isinstance(r, dict) else
+                   {&quot;status&quot;: &quot;false_positive&quot;, &quot;reason&quot;: &quot;not an object&quot;} for r in data]
+        summary = {k: sum(1 for r in results if r[&quot;status&quot;] == k)
+                   for k in (&quot;unique&quot;, &quot;redundant&quot;, &quot;false_positive&quot;)}
+        return jsonify(summary=summary, results=results)
+
+    @app.get(&quot;/records&quot;)
+    def list_records():
+        return jsonify(engine.all_records())
+
+    @app.get(&quot;/rejected&quot;)
+    def list_rejected():
+        return jsonify(engine.rejected())
+
+    @app.get(&quot;/stats&quot;)
+    def stats():
+        return jsonify(engine.stats())
+
+    return app
+
+
+if __name__ == &quot;__main__&quot;:
+    create_app().run(host=&quot;0.0.0.0&quot;, port=int(os.environ.get(&quot;PORT&quot;, 5000)))
+</code></pre></details>
+<details><summary>test_dedup.py</summary><pre><code>import os, tempfile, unittest
+from app import create_app
+
+
+class DedupTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.client = create_app(os.path.join(self.tmp, &quot;t.db&quot;)).test_client()
+
+    def post(self, **rec):
+        return self.client.post(&quot;/records&quot;, json=rec).get_json()
+
+    def test_unique_then_exact_duplicate(self):
+        self.assertEqual(self.post(name=&quot;Asha Rao&quot;, email=&quot;asha@corp.in&quot;, phone=&quot;9876543210&quot;)[&quot;status&quot;], &quot;unique&quot;)
+        r = self.post(name=&quot;Asha Rao&quot;, email=&quot;asha@corp.in&quot;, phone=&quot;9876543210&quot;)
+        self.assertEqual((r[&quot;status&quot;], r[&quot;reason&quot;]), (&quot;redundant&quot;, &quot;exact duplicate&quot;))
+
+    def test_formatting_variants_are_caught(self):
+        self.post(name=&quot;Ravi Kumar&quot;, email=&quot;ravi@corp.in&quot;, phone=&quot;9876500001&quot;)
+        r = self.post(name=&quot;  RAVI   kumar &quot;, email=&quot;RAVI@corp.in&quot;, phone=&quot;+91 98765-00001&quot;)
+        self.assertEqual(r[&quot;status&quot;], &quot;redundant&quot;)
+
+    def test_gmail_alias(self):
+        self.post(name=&quot;John Doe&quot;, email=&quot;johndoe@gmail.com&quot;)
+        self.assertEqual(self.post(name=&quot;J Doe&quot;, email=&quot;john.doe+news@gmail.com&quot;)[&quot;status&quot;], &quot;redundant&quot;)
+
+    def test_near_duplicate_name(self):
+        self.post(name=&quot;Priyanka Sharma&quot;, email=&quot;priyanka.sharma@x.in&quot;, phone=&quot;9000000001&quot;)
+        r = self.post(name=&quot;Priyanka Sharmaa&quot;, email=&quot;priyanka.sharmaa@y.in&quot;, phone=&quot;9000000002&quot;)
+        self.assertEqual(r[&quot;status&quot;], &quot;redundant&quot;)
+
+    def test_false_positives(self):
+        for rec in [dict(name=&quot;test&quot;, email=&quot;a@b.co&quot;), dict(name=&quot;Sam&quot;, email=&quot;not-an-email&quot;),
+                    dict(name=&quot;Sam Lee&quot;, email=&quot;s@example.com&quot;), dict(name=&quot;Sam Lee&quot;, email=&quot;s@x.io&quot;, phone=&quot;1111111111&quot;)]:
+            self.assertEqual(self.post(**rec)[&quot;status&quot;], &quot;false_positive&quot;, rec)
+
+    def test_bulk_and_stats(self):
+        data = [dict(name=&quot;A One&quot;, email=&quot;a1@x.io&quot;), dict(name=&quot;A One&quot;, email=&quot;a1@x.io&quot;), dict(name=&quot;x&quot;, email=&quot;bad&quot;)]
+        s = self.client.post(&quot;/records/bulk&quot;, json=data).get_json()[&quot;summary&quot;]
+        self.assertEqual(s, {&quot;unique&quot;: 1, &quot;redundant&quot;: 1, &quot;false_positive&quot;: 1})
+        self.assertEqual(len(self.client.get(&quot;/records&quot;).get_json()), 1)
+
+
+if __name__ == &quot;__main__&quot;:
+    unittest.main()
+</code></pre></details>
+<details><summary>requirements.txt</summary><pre><code>flask&gt;=3.0
+gunicorn&gt;=22.0
+</code></pre></details>
+<details><summary>Dockerfile</summary><pre><code>FROM python:3.12-slim
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY . .
+ENV PORT=8080
+CMD [&quot;sh&quot;,&quot;-c&quot;,&quot;gunicorn -b 0.0.0.0:${PORT} &#x27;app:create_app()&#x27;&quot;]
+</code></pre></details>
+<details><summary>README.md</summary><pre><code># CodeAlpha_DataRedundancyRemovalSystem
+
+Cloud-ready system that classifies incoming data as **unique**, **redundant** or **false positive**, and
+appends only verified, unique entries to the database.
+
+## How it works
+1. **Normalize** – trim/lowercase names, strip phone formatting and country code, collapse Gmail aliases (`j.doe+x@gmail.com` → `jdoe@gmail.com`).
+2. **Validate (false-positive detection)** – placeholder names (&quot;test&quot;, &quot;asdf&quot;), malformed email, disposable/test domains, bad or repeated-digit phone numbers.
+3. **Redundancy check** – SHA-256 fingerprint, same email, same phone, and fuzzy near-duplicate (name similarity ≥ 0.90 + similar email).
+4. **Append** – only unique records are inserted. DB `UNIQUE` constraints are a final guard against race conditions.
+5. **Audit** – every rejected item is saved in a `rejected` table with the reason and matched record id.
+
+## Run
+```bash
+pip install -r requirements.txt
+python app.py                 # http://localhost:5000
+python test_dedup.py          # 6 tests
+```
+
+## API
+| Method | Path | Purpose |
+|---|---|---|
+| POST | /records | add one record `{&quot;name&quot;,&quot;email&quot;,&quot;phone&quot;}` |
+| POST | /records/bulk | add a JSON list (max 5000) |
+| GET | /records | stored unique records |
+| GET | /rejected | redundant / false-positive audit log |
+| GET | /stats | counts |
+
+```bash
+curl -X POST localhost:5000/records -H &quot;Content-Type: application/json&quot; \
+  -d &#x27;{&quot;name&quot;:&quot;Asha Rao&quot;,&quot;email&quot;:&quot;asha@corp.in&quot;,&quot;phone&quot;:&quot;9876543210&quot;}&#x27;
+```
+
+## Deploy to the cloud
+- **Docker:** `docker build -t dedup . &amp;&amp; docker run -p 8080:8080 dedup`
+- **AWS Elastic Beanstalk / EC2, Azure App Service, Google Cloud Run** all work with the included Dockerfile.
+- For a managed DB (AWS RDS / Azure SQL / Cloud SQL), replace the `sqlite3` connection in `dedup.py` with a PostgreSQL driver; the SQL and UNIQUE constraints stay the same. Mount a persistent volume if you keep SQLite.
+</code></pre></details>
+
+<p class="mut" style="margin-top:28px">CodeAlpha Cloud Computing Internship · browser demo above mirrors the Python logic in this project.</p>
+<script>
+const JUNK=new Set(["test","asdf","qwerty","xxx","unknown","na","n/a","none","null","abc"]);
+const BAD=new Set(["example.com","test.com","mailinator.com","tempmail.com","fake.com"]);
+const EM=/^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/;
+let db=[],log=[],count=0;
+const $=id=>document.getElementById(id);
+function norm(r){let name=(r.name||"").trim().toLowerCase().replace(/\s+/g," "),email=(r.email||"").trim().toLowerCase(),phone=(r.phone||"").replace(/\D/g,"");
+ if(phone.length>10)phone=phone.slice(-10);
+ if(EM.test(email)&&/@(gmail|googlemail)\.com$/.test(email))email=email.split("@")[0].split("+")[0].replace(/\./g,"")+"@gmail.com";
+ return{name,email,phone}}
+function sim(a,b){const m=a.length,n=b.length;if(!m&&!n)return 1;const d=Array.from({length:m+1},(_,i)=>{const r=Array(n+1).fill(0);r[0]=i;return r});
+ for(let j=0;j<=n;j++)d[0][j]=j;
+ for(let i=1;i<=m;i++)for(let j=1;j<=n;j++)d[i][j]=Math.min(d[i-1][j]+1,d[i][j-1]+1,d[i-1][j-1]+(a[i-1]===b[j-1]?0:1));
+ return 1-d[m][n]/Math.max(m,n)}
+function validate(n){const p=[];
+ if(n.name.length<2||JUNK.has(n.name)||!/[a-z]/.test(n.name))p.push("invalid or placeholder name");
+ if(!EM.test(n.email))p.push("malformed email");else if(BAD.has(n.email.split("@")[1]))p.push("disposable/test email domain");
+ if(n.phone&&n.phone.length!==10)p.push("phone must have 10 digits");
+ if(n.phone&&new Set(n.phone).size===1)p.push("phone is a repeated-digit placeholder");
+ return p}
+function classify(r){const n=norm(r),bad=validate(n);
+ if(bad.length)return{s:"false positive",why:bad.join("; ")};
+ for(const c of db){
+  if(c.n.name===n.name&&c.n.email===n.email&&c.n.phone===n.phone)return{s:"redundant",why:"exact duplicate of #"+c.id};
+  if(c.n.email===n.email)return{s:"redundant",why:"email already exists (#"+c.id+")"};
+  if(n.phone&&c.n.phone===n.phone)return{s:"redundant",why:"phone already exists (#"+c.id+")"};}
+ const loc=n.email.split("@")[0];
+ for(const c of db){if(c.n.name[0]!==n.name[0])continue;const a=sim(n.name,c.n.name),b=sim(loc,c.n.email.split("@")[0]);
+  if(a>=.9&&b>=.8)return{s:"redundant",why:"near-duplicate of #"+c.id+" (name "+a.toFixed(2)+", email "+b.toFixed(2)+")"}}
+ return{s:"unique",why:"verified and stored"}}
+function submit(r){const c=classify(r);count++;
+ if(c.s==="unique")db.push({id:count,n:norm(r)});
+ log.push({id:count,r,c});return c}
+function render(){const cls={unique:"ok",redundant:"wn","false positive":"no"};
+ $("rows").innerHTML=log.slice().reverse().map(x=>`<tr><td>${x.id}</td><td>${esc(x.r.name)} · ${esc(x.r.email)}${x.r.phone?" · "+esc(x.r.phone):""}</td><td class="${cls[x.c.s]}"><b>${x.c.s}</b></td><td>${esc(x.c.why)}</td></tr>`).join("");
+ const k=s=>log.filter(x=>x.c.s===s).length;
+ $("st").textContent=`${k("unique")} stored · ${k("redundant")} redundant · ${k("false positive")} false positive`}
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
+function add(){const c=submit({name:$("n").value,email:$("e").value,phone:$("p").value});
+ $("res").innerHTML=`Result: <b>${c.s}</b>, ${esc(c.why)}`;render()}
+function sample(){[{name:"Asha Rao",email:"asha@corp.in",phone:"9876543210"},{name:"  ASHA   rao ",email:"ASHA@corp.in",phone:"+91 98765-43210"},
+ {name:"John Doe",email:"johndoe@gmail.com"},{name:"J Doe",email:"john.doe+news@gmail.com"},{name:"Priyanka Sharma",email:"priyanka.sharma@x.in",phone:"9000000001"},
+ {name:"Priyanka Sharmaa",email:"priyanka.sharmaa@y.in",phone:"9000000002"},{name:"test",email:"a@b.co"},{name:"Sam Lee",email:"sam@example.com"},{name:"Ravi",email:"not-an-email"}].forEach(submit);render()}
+function reset(){db=[];log=[];count=0;$("res").textContent="";render()}
+render();
+</script></body></html>
