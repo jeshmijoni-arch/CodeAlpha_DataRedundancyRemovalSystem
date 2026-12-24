@@ -31,7 +31,20 @@ curl -X POST localhost:5000/records -H "Content-Type: application/json" \
   -d '{"name":"Asha Rao","email":"asha@corp.in","phone":"9876543210"}'
 ```
 
-## Deploy to the cloud
-- **Docker:** `docker build -t dedup . && docker run -p 8080:8080 dedup`
-- **AWS Elastic Beanstalk / EC2, Azure App Service, Google Cloud Run** all work with the included Dockerfile.
-- For a managed DB (AWS RDS / Azure SQL / Cloud SQL), replace the `sqlite3` connection in `dedup.py` with a PostgreSQL driver; the SQL and UNIQUE constraints stay the same. Mount a persistent volume if you keep SQLite.
+## Cloud database (PostgreSQL)
+Set `DATABASE_URL` and the app stores everything in a cloud PostgreSQL database instead of a local SQLite file.
+Same code, same tables (`records`, `rejected`); `GET /health` and `GET /stats` show which database is active.
+
+```bash
+export DATABASE_URL="postgresql://user:password@host/dbname?sslmode=require"
+python app.py
+```
+Tested: unit tests on SQLite (`test_dedup.py`) and the PostgreSQL code path on a simulated driver (`test_pg_simulated.py`).
+
+## Deploy to the cloud (free tier)
+1. **Database:** create a free PostgreSQL project on [Neon](https://neon.com) and copy its connection string.
+2. **App:** on [Render](https://render.com) create a *Web Service* from this GitHub repo, runtime **Docker**, and add the environment variable `DATABASE_URL` with the connection string.
+3. Open `https://<your-service>.onrender.com/health` – it should answer `{"database":"postgresql","status":"ok"}`.
+
+Docker alone: `docker build -t dedup . && docker run -p 8080:8080 -e DATABASE_URL=... dedup`
+(AWS, Azure and Google Cloud Run also work with the included Dockerfile.)

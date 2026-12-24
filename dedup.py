@@ -2,32 +2,15 @@
 import hashlib
 import json
 import re
-import sqlite3
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
+
+from database import Database
 
 EMAIL_RE = re.compile(r"^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$")
 JUNK_NAMES = {"test", "asdf", "qwerty", "xxx", "unknown", "na", "n/a", "none", "null", "abc"}
 JUNK_DOMAINS = {"example.com", "test.com", "mailinator.com", "tempmail.com", "fake.com"}
 FUZZY_THRESHOLD = 0.90
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS records (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL, email TEXT NOT NULL, phone TEXT,
-    name_norm TEXT NOT NULL,
-    email_norm TEXT NOT NULL UNIQUE,
-    phone_norm TEXT UNIQUE,
-    fingerprint TEXT NOT NULL UNIQUE,
-    created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS rejected (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    payload TEXT NOT NULL, status TEXT NOT NULL,
-    reason TEXT NOT NULL, matched_id INTEGER, created_at TEXT NOT NULL
-);
-"""
-
 
 def normalize(rec: dict) -> dict:
     name = re.sub(r"\s+", " ", str(rec.get("name", "")).strip().lower())
@@ -67,74 +50,68 @@ def _now():
 
 class RedundancyFilter:
     def __init__(self, db_path="records.db"):
-        self.db_path = db_path
-        with self._conn() as c:
-            c.executescript(SCHEMA)
+        self.db = Database(db_path)
 
-    def _conn(self):
-        conn = sqlite3.connect(self.db_path)
-        conn.row_factory = sqlite3.Row
-        return conn
-
-    def _reject(self, c, rec, status, reason, matched_id=None):
-        c.execute("INSERT INTO rejected(payload,status,reason,matched_id,created_at) VALUES(?,?,?,?,?)",
-                  (json.dumps(rec, default=str), status, reason, matched_id, _now()))
+    def _reject(self, s, rec, status, reason, matched_id=None):
+        s.insert("INSERT INTO rejected(payload,status,reason,matched_id,created_at) VALUES(?,?,?,?,?)",
+                 (json.dumps(rec, default=str), status, reason, matched_id, _now()))
         return {"status": status, "reason": reason, "matched_id": matched_id}
 
     def submit(self, rec: dict) -> dict:
         """Classify one record as unique / redundant / false_positive and store only unique ones."""
         n = normalize(rec)
-        with self._conn() as c:
+        with self.db.session() as s:
             problems = validate(n)
             if problems:
-                return self._reject(c, rec, "false_positive", "; ".join(problems))
+                return self._reject(s, rec, "false_positive", "; ".join(problems))
 
             fp = fingerprint(n)
-            row = c.execute("SELECT id FROM records WHERE fingerprint=?", (fp,)).fetchone()
+            row = s.run("SELECT id FROM records WHERE fingerprint=?", (fp,))
             if row:
-                return self._reject(c, rec, "redundant", "exact duplicate", row["id"])
-            row = c.execute("SELECT id FROM records WHERE email_norm=?", (n["email"],)).fetchone()
+                return self._reject(s, rec, "redundant", "exact duplicate", row[0]["id"])
+            row = s.run("SELECT id FROM records WHERE email_norm=?", (n["email"],))
             if row:
-                return self._reject(c, rec, "redundant", "email already exists", row["id"])
+                return self._reject(s, rec, "redundant", "email already exists", row[0]["id"])
             if n["phone"]:
-                row = c.execute("SELECT id FROM records WHERE phone_norm=?", (n["phone"],)).fetchone()
+                row = s.run("SELECT id FROM records WHERE phone_norm=?", (n["phone"],))
                 if row:
-                    return self._reject(c, rec, "redundant", "phone already exists", row["id"])
+                    return self._reject(s, rec, "redundant", "phone already exists", row[0]["id"])
 
             # near-duplicate: very similar name + similar email local part
             local = n["email"].split("@")[0]
-            for cand in c.execute("SELECT id,name_norm,email_norm FROM records WHERE substr(name_norm,1,1)=?",
-                                  (n["name"][0],)):
+            for cand in s.run("SELECT id,name_norm,email_norm FROM records WHERE substr(name_norm,1,1)=?",
+                              (n["name"][0],)):
                 name_sim = SequenceMatcher(None, n["name"], cand["name_norm"]).ratio()
                 mail_sim = SequenceMatcher(None, local, cand["email_norm"].split("@")[0]).ratio()
                 if name_sim >= FUZZY_THRESHOLD and mail_sim >= 0.8:
-                    return self._reject(c, rec, "redundant",
+                    return self._reject(s, rec, "redundant",
                                         f"near-duplicate (name {name_sim:.2f}, email {mail_sim:.2f})", cand["id"])
 
             try:  # UNIQUE constraints are the final safety net against race conditions
-                cur = c.execute(
+                new_id = s.insert(
                     "INSERT INTO records(name,email,phone,name_norm,email_norm,phone_norm,fingerprint,created_at)"
                     " VALUES(?,?,?,?,?,?,?,?)",
                     (rec["name"].strip(), rec["email"].strip(), rec.get("phone"), n["name"], n["email"],
                      n["phone"] or None, fp, _now()))
-            except sqlite3.IntegrityError:
-                return self._reject(c, rec, "redundant", "blocked by database unique constraint")
-            return {"status": "unique", "reason": "verified and stored", "record_id": cur.lastrowid}
+            except self.db.IntegrityError:
+                s.rollback()  # PostgreSQL aborts the transaction after an error
+                return self._reject(s, rec, "redundant", "blocked by database unique constraint")
+            return {"status": "unique", "reason": "verified and stored", "record_id": new_id}
 
     def all_records(self):
-        with self._conn() as c:
-            return [dict(r) for r in c.execute(
-                "SELECT id,name,email,phone,created_at FROM records ORDER BY id")]
+        with self.db.session() as s:
+            return s.run("SELECT id,name,email,phone,created_at FROM records ORDER BY id")
 
     def rejected(self):
-        with self._conn() as c:
-            return [dict(r) for r in c.execute("SELECT * FROM rejected ORDER BY id DESC")]
+        with self.db.session() as s:
+            return s.run("SELECT * FROM rejected ORDER BY id DESC")
 
     def stats(self):
-        with self._conn() as c:
-            s = {"stored_unique": c.execute("SELECT COUNT(*) FROM records").fetchone()[0]}
-            for r in c.execute("SELECT status, COUNT(*) n FROM rejected GROUP BY status"):
-                s[r["status"]] = r["n"]
-            s.setdefault("redundant", 0)
-            s.setdefault("false_positive", 0)
-            return s
+        with self.db.session() as s:
+            out = {"database": self.db.kind,
+                   "stored_unique": s.run("SELECT COUNT(*) AS n FROM records")[0]["n"]}
+            for r in s.run("SELECT status, COUNT(*) AS n FROM rejected GROUP BY status"):
+                out[r["status"]] = r["n"]
+            out.setdefault("redundant", 0)
+            out.setdefault("false_positive", 0)
+            return out

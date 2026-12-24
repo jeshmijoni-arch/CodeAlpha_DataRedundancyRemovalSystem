@@ -8,9 +8,13 @@ def create_app(db_path=None):
     app = Flask(__name__)
     engine = RedundancyFilter(db_path or os.environ.get("DB_PATH", "records.db"))
 
+    @app.get("/health")
+    def health():
+        return jsonify(status="ok", database=engine.db.kind)
+
     @app.get("/")
     def home():
-        return jsonify(service="Data Redundancy Removal System", endpoints=[
+        return jsonify(service="Data Redundancy Removal System", database=engine.db.kind, endpoints=[
             "POST /records", "POST /records/bulk", "GET /records", "GET /rejected", "GET /stats"])
 
     @app.post("/records")
